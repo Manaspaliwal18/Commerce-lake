@@ -1,104 +1,223 @@
-# Commerce Lake — End-to-End E-Commerce Data Lakehouse
+<div align="center">
 
-**Commerce Lake** is a production-style, medallion-architecture data engineering platform (**Raw → Landing → Bronze → Silver → Gold → PostgreSQL / AWS S3**) built on the **Olist Brazilian E-Commerce** dataset (~1.55M rows across 9 relational CSV files).
+# Commerce Lake
 
-It replaces fragile, ad-hoc CSV analysis and disconnected scripts with an automated, tested, containerized, and cloud-ready analytics pipeline.
+### End-to-End E-Commerce Data Lakehouse · Medallion Architecture
+
+[![CI](https://github.com/Manaspaliwal18/Commerce-lake/actions/workflows/ci.yml/badge.svg)](https://github.com/Manaspaliwal18/Commerce-lake/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![PySpark](https://img.shields.io/badge/PySpark-ETL-E25A1C?logo=apachespark&logoColor=white)
+![Airflow](https://img.shields.io/badge/Airflow-2.8.1-017CEE?logo=apacheairflow&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![AWS S3](https://img.shields.io/badge/AWS_S3-boto3_%7C_LocalStack-FF9900?logo=amazons3&logoColor=white)
+
+A production-style data engineering platform (**Raw → Landing → Bronze → Silver → Gold → PostgreSQL / AWS S3**) built on the **Olist Brazilian E-Commerce** dataset (~1.55M rows across 9 relational CSVs).
+
+[Architecture](#architecture) · [Airflow Orchestration](#airflow-orchestration) · [Star Schema](#gold-star-schema-erd) · [Why We Built This](#why-we-built-this-motive--problem-statement) · [Quickstart](#quickstart)
+
+</div>
+
+---
+
+## Airflow Orchestration
+
+<div align="center">
+  <img src="docs/assets/airflow_dag_run.png" alt="Apache Airflow commercelake_dag Graph View — All Tasks Green" width="100%" />
+  <br />
+  <sub><em>Airflow UI Graph &amp; Grid view of <code>commercelake_dag</code> (5-stage green run from initial orchestration milestone — <code>2026-11-03</code>). The DAG has since been upgraded to the full 7-task PySpark medallion pipeline below.</em></sub>
+</div>
+
+<details>
+<summary><b>Compare: Initial 5-Stage Run vs. Current 7-Task Production DAG</b></summary>
+
+<br />
+
+| Stage | Initial Milestone (Screenshot Above) | Current Production DAG (`dags/commercelake_dag.py`) |
+| :--- | :--- | :--- |
+| **Landing Check** | — | `task_validate_landing` (local check or S3 pull) |
+| **Bronze** | `task_bronze_ingest` (prototype JSON) | `task_bronze_ingest` (PySpark, 8 Olist tables → Parquet) |
+| **Silver** | `task_silver_clean` (prototype JSON) | `task_silver_transform` (PySpark typed, cleaned, deduped) |
+| **Quality Gate** | `task_pytest_quality_gate` (inline asserts) | `task_quality_gate` (Spark DQ checks + JSON report) |
+| **Gold** | `task_gold_star_schema` (single summary JSON) | `task_gold_star_schema` (4 dims + 2 facts Parquet) |
+| **Warehouse** | `task_load_postgres` (single record upsert) | `task_load_postgres` (DDL + FK-safe JDBC load to Postgres 16) |
+| **Cloud Sync** | — | `task_sync_s3` (uploads Bronze/Silver/Gold to S3/LocalStack) |
+
+</details>
+
+---
+
+## Architecture
+
+> GitHub renders this Mermaid diagram interactively (zoom &amp; pan supported).
+
+```mermaid
+flowchart LR
+    Raw["Olist Raw CSVs\n(9 files, ~1.55M rows)"] --> Ingest["Python Ingest\n+ JSON Manifest"]
+    Ingest --> Landing["Landing Zone\n(Local / S3)"]
+    Landing --> Bronze["PySpark Bronze\n(Explicit Schema + Audit Cols)"]
+    Bronze --> Silver["PySpark Silver\n(Typed, Cleaned, Deduped)"]
+    Silver --> DQ{"Data Quality Gate\n(Spark DQ + JSON Report)"}
+    DQ -- "PASS" --> Gold["PySpark Gold\n(Star Schema Parquet)"]
+    DQ -- "FAIL" --> Halt["Pipeline Halted\n(DataQualityException)"]
+    Gold --> PG["PostgreSQL 16\n(commercelake DW)"]
+    Gold --> S3["AWS S3 / LocalStack\n(boto3 adapter)"]
+
+    Airflow["Apache Airflow 2.8.1\n(Docker Compose)"] -. "orchestrates" .-> Landing
+    Airflow -.-> Bronze
+    Airflow -.-> Silver
+    Airflow -.-> DQ
+    Airflow -.-> Gold
+    Airflow -.-> PG
+    Airflow -.-> S3
+
+    GH["GitHub Actions CI/CD\n(Ruff · pytest · DagBag · Docker)"] -. "verifies" .-> Silver
+```
+
+---
+
+## Gold Star Schema ERD
+
+<details open>
+<summary><b>Interactive Entity-Relationship Diagram (4 Dimensions · 2 Fact Tables)</b></summary>
+
+```mermaid
+erDiagram
+    dim_date ||--o{ fact_orders : "order_date_key"
+    dim_customers ||--o{ fact_orders : "customer_id"
+    fact_orders ||--o{ fact_order_items : "order_id"
+    dim_products ||--o{ fact_order_items : "product_id"
+    dim_sellers ||--o{ fact_order_items : "seller_id"
+    dim_customers ||--o{ fact_order_items : "customer_id"
+    dim_date ||--o{ fact_order_items : "order_date_key"
+
+    dim_date {
+        int date_key PK
+        date full_date
+        int year
+        int quarter
+        int month
+        string month_name
+        int day
+        int day_of_week
+        boolean is_weekend
+    }
+
+    dim_customers {
+        string customer_id PK
+        string customer_unique_id
+        string customer_zip_code_prefix
+        string customer_city
+        string customer_state
+    }
+
+    dim_products {
+        string product_id PK
+        string product_category_name
+        string product_category_name_english
+        int product_name_length
+        int product_description_length
+        int product_photos_qty
+        double product_weight_g
+    }
+
+    dim_sellers {
+        string seller_id PK
+        string seller_zip_code_prefix
+        string seller_city
+        string seller_state
+    }
+
+    fact_orders {
+        string order_id PK
+        string customer_id FK
+        int order_date_key FK
+        string order_status
+        int delivery_delay_days
+        boolean is_delivered_late
+        int item_count
+        double total_items_price
+        double total_freight_value
+        double total_payment_value
+        int payment_count
+        double avg_review_score
+    }
+
+    fact_order_items {
+        string order_id PK,FK
+        int order_item_id PK
+        string product_id FK
+        string seller_id FK
+        string customer_id FK
+        int order_date_key FK
+        double price
+        double freight_value
+        double item_total_value
+    }
+```
+
+</details>
 
 ---
 
 ## Why We Built This (Motive & Problem Statement)
 
 ### The Problem
-Raw transactional e-commerce exports (like Olist's 9 separate CSV files) are **not ready for analytics**:
-- **Fragmented across files:** Orders, line items, payments, reviews, customers, products, sellers, and category translations must be joined carefully without duplicating revenue or losing records.
-- **Dirty & inconsistently typed data:** Dates arrive as strings, text fields have mixed casing and whitespace, zip codes lose leading zeros, product categories are in Portuguese with nulls, and source headers even contain typos (`product_name_lenght`, `product_description_lenght`).
-- **Silent data corruption risk:** Duplicate keys, null primary keys, negative prices/freight values, invalid order statuses, or orphan foreign keys can quietly corrupt business KPIs.
-- **Manual, non-repeatable execution:** Running one-off notebooks on a single machine does not scale, has no audit trail, no orchestration, no CI checks, and breaks when moving to another machine or the cloud.
+Raw transactional e-commerce exports (Olist's 9 separate CSV files) are **not analytics-ready**:
+- **Fragmented tables:** Orders, items, payments, reviews, customers, products, sellers, and category translations must be joined carefully without duplicating revenue or losing records.
+- **Dirty & inconsistent data:** Timestamps arrive as strings, text has mixed casing/whitespace, zip codes lose leading zeros, product categories are in Portuguese with nulls, and source headers even contain typos (`product_name_lenght`, `product_description_lenght`).
+- **Silent corruption risks:** Duplicate keys, null PKs, negative prices/freight, invalid order statuses, or orphan FKs quietly break dashboards.
+- **Manual, non-repeatable scripts:** Ad-hoc notebooks lack auditability, scheduling, tests, CI checks, and cloud portability.
 
 ### Why This Architecture Is Needed
-Commerce Lake solves those problems using industry-standard data engineering practices:
-- **Medallion Architecture (Bronze → Silver → Gold):** Preserves raw history in **Bronze**, isolates cleaning/typing/deduplication in **Silver**, and serves fast analytical star-schema tables in **Gold** — so bugs can be reprocessed safely from raw data without losing lineage.
-- **Explicit Data Quality Gates:** Fails the pipeline *before* bad records ever reach the analytics warehouse, producing structured JSON quality reports.
-- **Star Schema Modeling:** Separates facts (`fact_orders`, `fact_order_items`) from dimensions (`dim_date`, `dim_customers`, `dim_products`, `dim_sellers`) so BI tools and SQL analysts get simple, fast, accurate joins.
-- **Orchestration & Reproducibility:** **Apache Airflow + Docker Compose** schedules and monitors the entire workflow identically across machines, with `.env`-driven configuration.
-- **Automated Verification (CI/CD):** **GitHub Actions** automatically lints code, runs PySpark unit tests, validates the Airflow DAG, and verifies Docker builds on every push/PR.
-- **Cloud Portability (AWS S3 + LocalStack):** A `boto3` storage adapter (`STORAGE_BACKEND=local|s3`) and least-privilege IAM policy allow zero-cost local emulation with **LocalStack** and seamless promotion to **real AWS S3**.
+- **Medallion Lakehouse (Bronze → Silver → Gold):** Preserves raw history in Bronze, isolates cleaning in Silver, and serves BI-ready star-schema tables in Gold so pipelines can be safely reprocessed.
+- **Data Quality Gates:** Fails fast *before* bad data enters PostgreSQL, writing audit reports to `logs/quality_report_*.json`.
+- **Star Schema Modeling:** Enables simple, fast SQL analytics across orders, revenue, delivery SLA, categories, and sellers.
+- **Orchestration & Containerization:** Airflow + Docker Compose make the entire workflow repeatable with `.env`-driven config.
+- **Automated CI/CD:** GitHub Actions verifies linting, PySpark tests, Airflow DAG parsing, and Docker builds on every push/PR.
+- **Cloud Portability:** `boto3` S3 storage adapter + least-privilege IAM policy work identically against **LocalStack** (zero cost) and **real AWS S3**.
 
 ---
 
-## What We Built (End-to-End Pipeline)
+## What We Built
 
-1. **Data Profiling & Raw Ingestion (`profile_raw_data.py`, `src/ingest.py`)**
-   - Profiles all raw CSVs (row/column counts, data types, missing values).
-   - Validates and copies all 9 Olist datasets from `data/raw/` to `data/landing/`, writing a timestamped JSON audit manifest to `logs/`.
-2. **PySpark Bronze Layer (`src/bronze_ingest.py`)**
-   - Reads the 8 core Olist tables using explicit all-string `StructType` schemas (preserving raw values losslessly).
-   - Appends audit metadata columns: `_ingested_at`, `_source_file`, and `_batch_id`.
-   - Writes idempotent Parquet files under `data/lake/bronze/<table>` (supports `--table <name|all>`).
-   - *Note: `olist_geolocation_dataset.csv` (1M+ rows) stays landed in `data/landing/` for optional future geospatial enrichment.*
-3. **PySpark Silver Layer (`src/silver_transforms.py`, `src/silver_pipeline.py`)**
-   - Separates pure DataFrame transformation functions so unit tests run against exact production logic.
-   - Casts timestamps/numerics safely (handling values like `"40.0"` → `IntegerType`), trims/normalizes text casing, zero-pads 5-digit zip prefixes, fixes Olist column typos (`lenght` → `length`), fills null categories with `"unknown"`, joins Portuguese-to-English category translations, and deduplicates on single/composite keys.
-4. **Automated Data Quality Gate (`src/data_quality.py`, `src/run_quality_checks.py`)**
-   - Enforces non-empty tables, no null/empty primary keys, single & composite PK uniqueness, non-negative monetary columns (`price`, `freight_value`, `payment_value`), allowed `order_status` domain values, and foreign-key referential integrity across Silver tables.
-   - Writes a structured JSON report to `logs/quality_report_*.json` and raises `DataQualityException` to halt downstream loading on failure.
-5. **PySpark Gold Star Schema (`src/gold_star_schema.py`)**
-   - **Dimensions:** `dim_date` (generated calendar range with `YYYYMMDD` key, year/quarter/month/day/weekend), `dim_customers`, `dim_products`, `dim_sellers`.
-   - **Facts:** `fact_orders` (order-grain KPIs: `delivery_delay_days`, `is_delivered_late`, `item_count`, `total_items_price`, `total_freight_value`, `total_payment_value`, `payment_count`, `avg_review_score`) and `fact_order_items` (line-item grain with `item_total_value`).
-6. **PostgreSQL Warehouse Loader (`sql/init_star_schema.sql`, `src/gold_and_postgres.py`, `sql/analytics_queries.sql`)**
-   - Initializes star-schema tables with explicit primary keys, foreign keys, and indexes.
-   - Performs idempotent reloads (truncating in reverse FK order, then loading dimensions before facts via Spark JDBC using a pre-baked PostgreSQL JDBC driver in Docker).
-   - Includes 5 business analytics SQL queries (monthly revenue, late delivery rate by state, top product categories, top sellers, review scores for on-time vs. late deliveries).
-7. **Apache Airflow Orchestration & Docker Stack (`dags/commercelake_dag.py`, `Dockerfile`, `docker-compose.yml`)**
-   - Multi-service Docker Compose setup: `postgres` (PostgreSQL 16 warehouse), `airflow-metadata` (PostgreSQL 13), `airflow-init`, `airflow-webserver` (`:8080`), `airflow-scheduler`, and optional `localstack` (`--profile aws`, `:4566`).
-   - 7-task daily DAG (`commercelake_dag`):
-     `task_validate_landing >> task_bronze_ingest >> task_silver_transform >> task_quality_gate >> task_gold_star_schema >> task_load_postgres >> task_sync_s3`
-8. **Testing & GitHub Actions CI/CD (`tests/`, `.github/workflows/ci.yml`)**
-   - `pytest` suite testing real Silver transformations, Gold star-schema metrics, data quality pass/fail assertions, mocked S3 storage operations, and Airflow DAG syntax/structure.
-   - CI pipeline running **Ruff lint + PySpark pytest**, **Airflow `DagBag` validation**, and **Docker Compose / image build checks** on push and pull requests.
-9. **AWS S3, IAM & LocalStack Layer (`src/storage.py`, `infra/aws/`)**
-   - `boto3` adapter preserving `landing/`, `bronze/`, `silver/`, `gold/` prefixes in S3 (skipping `.crc` files) and supporting both real AWS credentials and LocalStack `AWS_ENDPOINT_URL`.
-   - Includes a least-privilege IAM policy (`infra/aws/iam_pipeline_policy.json`), a LocalStack bucket bootstrap script, and an AWS migration guide (`infra/aws/README.md`).
-
----
-
-## Architecture Diagram
-
-```text
-Olist Raw CSVs (data/raw/ — 9 files)
-  └─▶ Python Ingestion + Audit Manifest (src/ingest.py)
-        └─▶ Landing Zone (local or S3)
-              └─▶ PySpark Bronze (Parquet + Audit Cols, src/bronze_ingest.py)
-                    └─▶ PySpark Silver (Typed, Cleaned, Deduped, src/silver_pipeline.py)
-                          └─▶ Data Quality Gate (src/run_quality_checks.py → logs/quality_report_*.json)
-                                └─▶ PySpark Gold Star Schema (src/gold_star_schema.py)
-                                      ├─▶ PostgreSQL 16 Warehouse (src/gold_and_postgres.py)
-                                      └─▶ AWS S3 / LocalStack (src/storage.py)
-
-Orchestrated by: Apache Airflow 2.8.1 (Docker Compose)
-Verified by:     pytest + Ruff + GitHub Actions CI/CD
-```
+| Layer | Script(s) | Key Highlights |
+| :--- | :--- | :--- |
+| **Profiling & Ingest** | `profile_raw_data.py`, `src/ingest.py` | Profiles CSVs; copies all 9 Olist files to `data/landing/` with JSON audit manifest |
+| **Bronze (PySpark)** | `src/bronze_ingest.py` | Explicit all-string `StructType` schemas for 8 core tables; adds `_ingested_at`, `_source_file`, `_batch_id` |
+| **Silver (PySpark)** | `src/silver_transforms.py`, `src/silver_pipeline.py` | Pure testable transforms: typing, normalization, typo fixes, category translation join, dedup |
+| **Data Quality** | `src/data_quality.py`, `src/run_quality_checks.py` | Row count, single/composite PK null & uniqueness, non-negative values, domain & FK integrity checks |
+| **Gold Star Schema** | `src/gold_star_schema.py` | Builds 4 dimensions + 2 fact tables in Parquet |
+| **PostgreSQL DW** | `sql/init_star_schema.sql`, `src/gold_and_postgres.py` | Explicit PK/FK/index DDL, reverse-FK truncate, JDBC load (pre-baked JAR in Docker) |
+| **Analytics SQL** | `sql/analytics_queries.sql` | Monthly revenue, late delivery by state, top categories, top sellers, review vs. lateness |
+| **Orchestration** | `dags/commercelake_dag.py` | 7-task daily Airflow DAG with retries and optional S3 sync |
+| **Testing & CI/CD** | `tests/`, `.github/workflows/ci.yml` | `pytest` suite (`15 passed, 1 skipped` locally; full `DagBag` check in CI/Docker) + Ruff + Docker check |
+| **AWS / LocalStack** | `src/storage.py`, `infra/aws/` | `boto3` S3 adapter, least-privilege IAM policy JSON, LocalStack bootstrap script & runbook |
 
 ---
 
 ## Tech Stack
 
-| Category | Technology | Role in Commerce Lake |
+| Category | Technology | Purpose |
 | :--- | :--- | :--- |
-| **Language** | Python 3.11 | Core ingestion, config, orchestration, tests, storage adapter |
-| **Data Processing** | PySpark (`3.5.3` in Docker, `4.2.0` local venv) | Distributed schema-enforced ETL across Bronze, Silver, and Gold |
-| **Tabular / Utility** | Pandas (`>=2.0.0,<3.0.0`) | Raw CSV profiling and landing ingestion engine |
-| **Storage Format** | Apache Parquet | Columnar, compressed storage for medallion lake layers |
-| **Warehouse** | PostgreSQL 16 + JDBC (`postgresql-42.7.2.jar`) | Serving the Gold star schema with PKs, FKs, and indexes |
-| **Orchestration** | Apache Airflow 2.8.1 (`LocalExecutor`) + PostgreSQL 13 | Daily DAG scheduling, retries, monitoring, and metadata DB |
-| **Containerization** | Docker & Docker Compose | Reproducible multi-service local stack (+ optional `aws` profile) |
-| **Testing & Quality** | pytest, custom Spark DQ framework, Ruff | Unit tests, runtime data quality gates, and linting |
-| **CI/CD** | GitHub Actions | Automated lint, PySpark tests, DAG validation, and Docker build |
-| **Cloud / Object Storage** | AWS S3, IAM, `boto3`, LocalStack 3.8 | Cloud lake storage, least-privilege access, free local emulation |
+| **Language** | Python 3.11 | Ingestion, ETL, config, tests, AWS adapter |
+| **Data Processing** | PySpark (`3.5.3` Docker / `4.2.0` local) | Distributed schema-enforced medallion transformations |
+| **Utilities** | Pandas (`>=2.0.0,<3.0.0`) | Raw CSV profiling & landing ingestion |
+| **Lake Format** | Apache Parquet | Columnar compressed storage for Bronze/Silver/Gold |
+| **Warehouse** | PostgreSQL 16 + JDBC (`42.7.2`) | Gold star-schema serving database |
+| **Orchestration** | Apache Airflow 2.8.1 + PostgreSQL 13 | Daily DAG scheduling, retries & UI (`LocalExecutor`) |
+| **Containers** | Docker & Docker Compose | Multi-service stack + optional `--profile aws` LocalStack |
+| **Quality & CI/CD** | pytest, Ruff, GitHub Actions | Unit tests, lint, DAG validation & image builds |
+| **Cloud Storage** | AWS S3, IAM, `boto3`, LocalStack 3.8 | Medallion object storage & zero-cost local emulation |
 
 ---
 
-## Datasets Used (Olist Brazilian E-Commerce)
+## Datasets & File Structure
+
+<details>
+<summary><b>Olist Dataset Inventory (9 CSVs · ~1.55M rows)</b></summary>
+
+<br />
 
 | Dataset | Rows | Cols | Pipeline Stage |
 | :--- | ---: | ---: | :--- |
@@ -112,24 +231,20 @@ Verified by:     pytest + Ruff + GitHub Actions CI/CD
 | `product_category_name_translation` | 71 | 2 | Landing → Bronze → Silver (enriched into `products`) |
 | `olist_geolocation_dataset` | 1,000,163 | 5 | Landing (retained for optional future enrichment) |
 
----
+</details>
 
-## File Structure
+<details>
+<summary><b>Repository File Structure</b></summary>
 
 ```text
 Commerce_lake/
-├── .github/
-│   └── workflows/
-│       └── ci.yml                      # GitHub Actions CI: lint, pytest, DAG check, Docker check
-├── dags/
-│   └── commercelake_dag.py             # 7-task daily Airflow DAG running real PySpark pipeline
-├── infra/
-│   └── aws/
-│       ├── README.md                   # LocalStack & real AWS S3/IAM runbook
-│       ├── bootstrap_localstack.py     # Creates bucket & verifies R/W on LocalStack
-│       └── iam_pipeline_policy.json    # Least-privilege S3 IAM policy template
-├── logs/                               # Ingestion manifests & quality reports (gitignored)
-├── plugins/                            # Reserved for custom Airflow plugins
+├── .github/workflows/ci.yml            # GitHub Actions CI: lint, pytest, DAG & Docker checks
+├── dags/commercelake_dag.py            # 7-task daily Airflow DAG (real PySpark pipeline)
+├── docs/assets/airflow_dag_run.png     # Airflow UI Graph & Grid run screenshot
+├── infra/aws/
+│   ├── README.md                       # LocalStack & real AWS S3/IAM runbook
+│   ├── bootstrap_localstack.py         # Creates bucket & verifies R/W on LocalStack
+│   └── iam_pipeline_policy.json        # Least-privilege S3 IAM policy template
 ├── sql/
 │   ├── analytics_queries.sql           # 5 sample KPI queries against the star schema
 │   └── init_star_schema.sql            # PostgreSQL DDL (tables, PKs, FKs, indexes)
@@ -154,7 +269,6 @@ Commerce_lake/
 │   ├── test_gold_star_schema.py        # Tests dim_date, fact_orders & fact_order_items logic
 │   ├── test_silver_transformations.py  # Tests real Silver transform functions
 │   └── test_storage.py                 # Mocked boto3 S3 storage adapter tests
-├── data/                               # Local raw, landing & lake Parquet data (gitignored)
 ├── .env.example                        # Environment variable template (no real secrets)
 ├── .gitignore                          # Excludes venv, data, .env, logs, caches
 ├── create_db.py                        # Optional local Postgres DB creation helper
@@ -165,6 +279,8 @@ Commerce_lake/
 ├── requirements-dev.txt                # Local/CI dev, test & lint dependencies
 └── README.md                           # Project documentation
 ```
+
+</details>
 
 ---
 
@@ -186,30 +302,26 @@ python src/run_quality_checks.py
 python src/gold_star_schema.py
 ```
 
-### 3. Run the Full Stack with Docker & Airflow
+### 3. Run Full Stack with Docker & Airflow
 ```bash
 docker compose config --quiet
 docker compose up -d --build
 ```
 - **Airflow UI:** `http://localhost:8080`
-- **Warehouse PostgreSQL:** `localhost:5432` (database: `commercelake`)
-- Trigger **`commercelake_dag`** in the Airflow UI, then explore results using [`sql/analytics_queries.sql`](./sql/analytics_queries.sql).
+- **Warehouse PostgreSQL:** `localhost:5432` (DB: `commercelake`)
+- Trigger **`commercelake_dag`** and explore results with [`sql/analytics_queries.sql`](./sql/analytics_queries.sql).
 
 ### 4. Run Tests & Linting
 ```bash
 pytest -v
 ruff check src tests dags infra/aws profile_raw_data.py create_db.py
 ```
-> Current local verification: `pytest` passes **15/15** executed tests (`1 skipped` for `test_dag_loads_in_airflow_dagbag`, which runs automatically inside Docker and GitHub Actions where Airflow is installed).
 
 ### 5. Optional AWS S3 Mode (LocalStack or Real AWS)
-See [`infra/aws/README.md`](./infra/aws/README.md) to run with LocalStack (`docker compose --profile aws up -d`) at zero AWS cost or connect directly to a real AWS S3 bucket using least-privilege IAM.
+See [`infra/aws/README.md`](./infra/aws/README.md) to emulate S3/IAM locally with `docker compose --profile aws up -d` or connect to a real AWS bucket.
 
 ---
 
-## CI/CD
-
-GitHub Actions workflow [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs automatically on pushes and pull requests to `main`/`master`:
-1. **`lint-and-test`** — Installs `requirements-dev.txt`, runs `ruff check`, and runs `pytest -v` with Java 17 & PySpark.
-2. **`airflow-dag-validation`** — Initializes Airflow metadata DB and verifies `dags/commercelake_dag.py` loads in `DagBag` with zero import errors and all 7 expected tasks.
-3. **`docker-check`** — Validates `docker-compose.yml` (default and `aws` profiles) and builds the custom Airflow Docker image.
+<div align="center">
+  <sub>Built by <a href="https://github.com/Manaspaliwal18">Manaspaliwal18</a> · Verified with GitHub Actions CI/CD</sub>
+</div>
