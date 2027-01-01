@@ -1,0 +1,29 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CommerceLakeListBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": "arn:aws:s3:::commerce-lake-dev"
+    },
+    {
+      "Sid": "CommerceLakeReadWriteMedallionZones",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::commerce-lake-dev/landing/*",
+        "arn:aws:s3:::commerce-lake-dev/bronze/*",
+        "arn:aws:s3:::commerce-lake-dev/silver/*",
+        "arn:aws:s3:::commerce-lake-dev/gold/*"
+      ]
+    }
+  ]
+}
