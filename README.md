@@ -4,7 +4,6 @@
 
 ### End-to-End E-Commerce Data Lakehouse · Medallion Architecture
 
-[![CI](https://github.com/Manaspaliwal18/Commerce-lake/actions/workflows/ci.yml/badge.svg)](https://github.com/Manaspaliwal18/Commerce-lake/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![PySpark](https://img.shields.io/badge/PySpark-ETL-E25A1C?logo=apachespark&logoColor=white)
 ![Airflow](https://img.shields.io/badge/Airflow-2.8.1-017CEE?logo=apacheairflow&logoColor=white)
